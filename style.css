@@ -37,3 +37,9 @@ nav { position: fixed; left: 0; right: 0; bottom: 0; display: flex; justify-cont
 .suggest { border: 1px solid #a16207; }
 .suggest h2 { font-size: 1rem; margin: 0; }
 .suggest p { margin: .4rem 0 0; }
+.line { display: flex; justify-content: space-between; gap: 1rem; margin: .3rem 0; }
+h2 { font-size: 1.15rem; }
+h3 { font-size: .95rem; margin: .8rem 0 .3rem; }
+.points { padding-left: 1.2rem; list-style: disc; margin: 0; }
+.points li { background: none; padding: 0; margin: 0; }
+section { margin: .75rem 0; }

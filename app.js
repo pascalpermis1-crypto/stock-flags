@@ -1,5 +1,6 @@
 import { sma, flagSeries, onsets, pastResults, couldBuyMore, cleanSymbol, parseShare, clearTrend } from './signals.js';
-import { fetchBars, fetchLatest } from './data.js';
+import { fetchBars, fetchLatest, fetchNews } from './data.js';
+import { analyze } from './analysis.js';
 
 const view = document.getElementById('view');
 const notice = document.getElementById('notice');
@@ -14,6 +15,7 @@ let list = read('list', []);
 let holdings = read('holdings', {});
 let data = {};  // symbol -> { bars } or { error }
 let range = 252;
+let extras = {}; // the market and headlines, loaded when a stock page opens
 let run = 0;
 
 const symbols = () => [...new Set([...list, ...Object.keys(holdings)])];
@@ -60,7 +62,7 @@ function buyMore() {
 async function load(force = false) {
   if (!keys) return render();
   const mine = ++run;
-  if (force) data = {};
+  if (force) { data = {}; extras = {}; }
   for (const s of symbols()) {
     if (data[s]?.bars) continue;
     let result;
@@ -193,12 +195,13 @@ function settingsView() {
       if (!id.value.trim() || !secret.value.trim()) { notice.textContent = 'Enter both keys.'; return; }
       keys = { id: id.value.trim(), secret: secret.value.trim() };
       save('keys', keys);
+      extras = {};
       notice.textContent = 'Keys saved.';
       location.hash = '#list';
       load(true);
     }),
     keys && el('button', { textContent: 'Remove keys from this phone', onclick: () => {
-      keys = null; data = {}; run++;
+      keys = null; data = {}; extras = {}; run++;
       localStorage.removeItem('sf.keys');
       render();
     } }),
@@ -239,6 +242,57 @@ function record(info) {
   return `Past flags: ${r.signalUps} of ${r.signals} (${pct(r.signalUps, r.signals)}) were higher 42 trading days later. Any day for this stock: ${pct(r.dayUps, r.days)}.`;
 }
 
+// Returns undefined while loading; redraws the page when the answer arrives.
+function extra(name, get) {
+  if (!(name in extras)) {
+    const store = extras;
+    store[name] = undefined;
+    get().catch(() => null).then(value => {
+      if (store !== extras) return;
+      store[name] = value;
+      render();
+    });
+  }
+  return extras[name];
+}
+
+function analysisView(symbol, info) {
+  const market = extra('market', () => fetchBars('SPY', keys));
+  const a = analyze(info.bars, market ?? null);
+  const signed = n => `${n >= 0 ? '+' : ''}${n.toFixed(1)}%`;
+  const line = (label, value) => el('p', { className: 'line' }, el('span', { textContent: label }), el('b', { textContent: value }));
+  const side = n => `${Math.abs(n).toFixed(1)}% ${n >= 0 ? 'above' : 'below'}`;
+  const points = (title, items) => items.length > 0 && el('div', {}, el('h3', { textContent: title }), el('ul', { className: 'points' }, ...items.map(t => el('li', { textContent: t }))));
+  return el('section', { className: 'card' },
+    el('h2', { textContent: 'Analysis' }),
+    points('Reasons to look closer', a.good),
+    points('Reasons to be careful', a.careful),
+    el('h3', { textContent: 'Price change' }),
+    ...a.changes.map(c => line(c.label, signed(c.pct))),
+    el('h3', { textContent: 'Numbers' }),
+    a.vs50 !== null && line('50-day average', side(a.vs50)),
+    a.vs200 !== null && line('200-day average', side(a.vs200)),
+    line('Highest close in a year', `${a.belowHigh.toFixed(1)}% below`),
+    line('Lowest close in a year', `${a.aboveLow.toFixed(1)}% above`),
+    a.swing !== null && line('Typical yearly swing', `about ${a.swing.toFixed(0)}%`),
+    a.volume !== null && line('Shares traded lately', `${a.volume.toFixed(1)}× usual`),
+    a.market !== null && line('Against S&P 500, 3 months', `${signed(a.market).replace('%', '')} points`),
+    el('p', { className: 'muted', textContent: 'Worked out from closing prices. It does not look at company earnings.' }));
+}
+
+function newsView(symbol) {
+  const news = extra('news.' + symbol, () => fetchNews(symbol, keys));
+  const loading = !(('news.' + symbol) in extras) || extras['news.' + symbol] === undefined;
+  return el('section', { className: 'card' },
+    el('h2', { textContent: 'Recent news' }),
+    loading && el('p', { textContent: 'Loading…' }),
+    news === null && el('p', { textContent: 'News is not available right now.' }),
+    news?.length === 0 && el('p', { textContent: 'No recent headlines.' }),
+    ...(news || []).map(n => el('p', {},
+      n.url ? el('a', { href: n.url, target: '_blank', rel: 'noopener noreferrer', textContent: n.headline }) : n.headline,
+      el('br'), el('small', { textContent: `${n.source}, ${day(n.date)}` }))));
+}
+
 function stockView(symbol) {
   const info = summary(symbol);
   const title = el('h2', { textContent: symbol });
@@ -253,6 +307,8 @@ function stockView(symbol) {
       el('button', { textContent: label, className: n === range ? 'on' : '', onclick: () => { range = n; render(); } }))),
     chart(info),
     el('p', { textContent: info.enough ? record(info) : 'Not enough history to judge this stock.' }),
+    analysisView(symbol, info),
+    newsView(symbol),
   ];
 }
 

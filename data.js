@@ -16,6 +16,22 @@ export async function fetchLatest(symbol, keys, get = (...a) => fetch(...a)) {
   }
 }
 
+// Recent headlines, or null when they cannot be loaded.
+export async function fetchNews(symbol, keys, get = (...a) => fetch(...a)) {
+  try {
+    const res = await get(`https://data.alpaca.markets/v1beta1/news?symbols=${encodeURIComponent(symbol)}&limit=5`, { headers: auth(keys) });
+    if (!res.ok) return null;
+    return ((await res.json()).news || []).map(n => ({
+      headline: n.headline,
+      source: n.source,
+      date: n.created_at.slice(0, 10),
+      url: /^https:\/\//.test(n.url) ? n.url : null,
+    }));
+  } catch {
+    return null;
+  }
+}
+
 // Daily closes, oldest first. `get` is replaceable so tests need no network.
 export async function fetchBars(symbol, keys, now = new Date(), get = (...a) => fetch(...a)) {
   const start = new Date(now);
@@ -41,5 +57,5 @@ export async function fetchBars(symbol, keys, now = new Date(), get = (...a) => 
   } while (params.has('page_token'));
   const done = completedBars(bars, now);
   if (!done.length) throw new Error(`No prices found for ${symbol}.`);
-  return done.map(b => ({ date: b.t.slice(0, 10), close: b.c }));
+  return done.map(b => ({ date: b.t.slice(0, 10), close: b.c, volume: b.v ?? 0 }));
 }
