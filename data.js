@@ -3,6 +3,19 @@ import { completedBars } from './signals.js';
 const URL_BASE = 'https://data.alpaca.markets/v2/stocks/';
 const YEARS = 5;
 
+const auth = keys => ({ 'APCA-API-KEY-ID': keys.id, 'APCA-API-SECRET-KEY': keys.secret });
+
+// The current price, from the one exchange (IEX) that free accounts get live.
+export async function fetchLatest(symbol, keys, get = (...a) => fetch(...a)) {
+  try {
+    const res = await get(`${URL_BASE}${encodeURIComponent(symbol)}/trades/latest?feed=iex`, { headers: auth(keys) });
+    const trade = res.ok ? (await res.json()).trade : null;
+    return trade ? { price: trade.p, time: trade.t } : null;
+  } catch {
+    return null; // the closing price still shows
+  }
+}
+
 // Daily closes, oldest first. `get` is replaceable so tests need no network.
 export async function fetchBars(symbol, keys, now = new Date(), get = (...a) => fetch(...a)) {
   const start = new Date(now);
@@ -16,7 +29,7 @@ export async function fetchBars(symbol, keys, now = new Date(), get = (...a) => 
   const bars = [];
   do {
     const res = await get(`${URL_BASE}${encodeURIComponent(symbol)}/bars?${params}`, {
-      headers: { 'APCA-API-KEY-ID': keys.id, 'APCA-API-SECRET-KEY': keys.secret },
+      headers: auth(keys),
     });
     if (res.status === 401 || res.status === 403) throw new Error('Alpaca did not accept your keys. Check them in Settings.');
     if (res.status === 429) throw new Error('Too many requests. Wait a minute and refresh.');

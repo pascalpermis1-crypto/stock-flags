@@ -1,5 +1,5 @@
 import { sma, flagSeries, onsets, pastResults, couldBuyMore, cleanSymbol, parseShare, clearTrend } from './signals.js';
-import { fetchBars } from './data.js';
+import { fetchBars, fetchLatest } from './data.js';
 
 const view = document.getElementById('view');
 const notice = document.getElementById('notice');
@@ -20,6 +20,8 @@ const symbols = () => [...new Set([...list, ...Object.keys(holdings)])];
 const money = n => '$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const day = iso => new Date(iso + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 
+const clock = iso => new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
   Object.assign(node, props);
@@ -31,10 +33,13 @@ function summary(symbol) {
   const d = data[symbol];
   if (!d?.bars) return { error: d?.error };
   const closes = d.bars.map(b => b.close);
-  const last = closes.at(-1);
+  const date = d.bars.at(-1).date;
+  // A trade after the last finished day is today's price.
+  const live = d.latest && d.latest.time.slice(0, 10) > date ? d.latest : null;
+  const last = live ? live.price : closes.at(-1);
   const monthAgo = closes.at(-22);
   return {
-    bars: d.bars, closes, price: last, date: d.bars.at(-1).date,
+    bars: d.bars, closes, price: last, close: closes.at(-1), date, live,
     change: monthAgo ? (last / monthAgo - 1) * 100 : null,
     enough: closes.length >= 60,
     flagged: flagSeries(closes).at(-1),
@@ -59,7 +64,10 @@ async function load(force = false) {
   for (const s of symbols()) {
     if (data[s]?.bars) continue;
     let result;
-    try { result = { bars: await fetchBars(s, keys) }; }
+    try {
+      result = { bars: await fetchBars(s, keys) };
+      result.latest = await fetchLatest(s, keys);
+    }
     catch (e) { result = { error: e instanceof TypeError ? 'Could not reach Alpaca. Check your connection.' : e.message }; }
     if (mine !== run) return; // a newer load took over
     data[s] = result;
@@ -73,6 +81,7 @@ function row(symbol, extra, onRemove) {
   const right = info.bars
     ? el('span', { className: 'right' },
         el('b', { textContent: money(info.price) }),
+        el('small', { textContent: info.live ? 'now' : 'at close' }),
         el('small', {
           className: info.change >= 0 ? 'up' : 'down',
           textContent: info.change === null ? '' : `${info.change >= 0 ? '+' : ''}${info.change.toFixed(1)}% in a month`,
@@ -130,7 +139,7 @@ function listView() {
       render();
       load();
     }),
-    dates.length > 0 && el('p', { className: 'muted', textContent: `Closing prices as of ${day(dates[0])}` }),
+    dates.length > 0 && el('p', { className: 'muted', textContent: `Flags use closing prices as of ${day(dates[0])}. Tap Refresh for the current price.` }),
     suggestions(),
     el('ul', {}, ...list.map(s => row(s, null, () => {
       list = list.filter(x => x !== s);
@@ -236,7 +245,8 @@ function stockView(symbol) {
   if (!info.bars) return [title, el('p', { textContent: info.error || (keys ? 'Loading…' : 'Add your keys in Settings.') })];
   return [
     title,
-    el('p', {}, el('b', { textContent: money(info.price) }), ` at close on ${day(info.date)}`),
+    el('p', {}, el('b', { textContent: money(info.price) }),
+      info.live ? ` at ${clock(info.live.time)}. Last close ${money(info.close)} on ${day(info.date)}.` : ` at close on ${day(info.date)}`),
     info.flagged && el('p', {}, el('span', { className: 'flag', textContent: 'Starting to rise' })),
     info.trend && el('p', {}, el('span', { className: 'flag look', textContent: 'Look into this' }), ` Up ${info.trend.toFixed(0)}% in three months.`),
     el('div', { className: 'ranges' }, ...[[63, '3 months'], [252, '1 year'], [1260, '5 years']].map(([n, label]) =>
