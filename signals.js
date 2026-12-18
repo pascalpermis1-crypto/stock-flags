@@ -73,3 +73,9 @@ export function clearTrend(closes) {
   const rise = (closes.at(-1) / closes.at(-1 - QUARTER) - 1) * 100;
   return rise >= CLEAR_RISE ? rise : null;
 }
+
+// The shared list file: { "symbols": [...] }.
+export function parseList(file) {
+  if (!Array.isArray(file?.symbols)) return [];
+  return [...new Set(file.symbols.map(cleanSymbol).filter(Boolean))].slice(0, 50);
+}

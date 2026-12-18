@@ -1,5 +1,5 @@
-import { sma, flagSeries, onsets, pastResults, couldBuyMore, cleanSymbol, parseShare, clearTrend } from './signals.js';
-import { fetchBars, fetchLatest, fetchNews } from './data.js';
+import { sma, flagSeries, onsets, pastResults, couldBuyMore, cleanSymbol, parseShare, clearTrend, parseList } from './signals.js';
+import { fetchBars, fetchLatest, fetchNews, fetchEarnings } from './data.js';
 import { analyze } from './analysis.js';
 
 const view = document.getElementById('view');
@@ -13,12 +13,22 @@ const save = (name, value) => localStorage.setItem('sf.' + name, JSON.stringify(
 let keys = read('keys', null);
 let list = read('list', []);
 let holdings = read('holdings', {});
+let finnhub = read('finnhub', '');
+let shared = []; // the list everyone sees, from watchlist.json
 let data = {};  // symbol -> { bars } or { error }
 let range = 252;
 let extras = {}; // the market and headlines, loaded when a stock page opens
 let run = 0;
 
-const symbols = () => [...new Set([...list, ...Object.keys(holdings)])];
+const symbols = () => [...new Set([...shared, ...list, ...Object.keys(holdings)])];
+
+async function loadShared() {
+  try {
+    const res = await fetch('watchlist.json', { cache: 'no-store' });
+    if (res.ok) shared = parseList(await res.json());
+  } catch { /* keep what we had */ }
+  render();
+}
 const money = n => '$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const day = iso => new Date(iso + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 
@@ -100,7 +110,7 @@ function row(symbol, extra, onRemove) {
     el('a', { href: '#stock/' + symbol },
       el('span', {}, el('b', { textContent: symbol }), extra, ...badges), right),
     info.error && el('p', { className: 'error', textContent: info.error }),
-    el('button', { className: 'remove', textContent: 'Remove', onclick: onRemove }));
+    onRemove && el('button', { className: 'remove', textContent: 'Remove', onclick: onRemove }));
 }
 
 function addForm(fields, label, submit) {
@@ -143,12 +153,15 @@ function listView() {
     }),
     dates.length > 0 && el('p', { className: 'muted', textContent: `Flags use closing prices as of ${day(dates[0])}. Tap Refresh for the current price.` }),
     suggestions(),
+    shared.length > 0 && el('h2', { textContent: 'Shared list' }),
+    shared.length > 0 && el('ul', {}, ...shared.map(s => row(s, null, null))),
+    el('h2', { textContent: 'My list' }),
     el('ul', {}, ...list.map(s => row(s, null, () => {
       list = list.filter(x => x !== s);
       save('list', list);
       render();
     }))),
-    !list.length && el('p', { className: 'muted', textContent: 'Your list is empty. Add a stock symbol above.' }),
+    !list.length && el('p', { className: 'muted', textContent: 'Nothing of your own yet. Add a stock symbol above.' }),
     list.length > 0 && el('button', { textContent: 'Share my list', onclick: share }),
   ];
 }
@@ -185,6 +198,16 @@ function holdingsView() {
   ];
 }
 
+function earningsForm() {
+  const key = input({ placeholder: 'Finnhub key (for earnings dates)', ariaLabel: 'Finnhub key', type: 'password', value: finnhub });
+  return addForm([key], 'Save', () => {
+    finnhub = key.value.trim();
+    save('finnhub', finnhub);
+    extras = {};
+    notice.textContent = finnhub ? 'Earnings key saved.' : 'Earnings key removed.';
+  });
+}
+
 function settingsView() {
   const id = input({ placeholder: 'API key ID', ariaLabel: 'API key ID', value: keys?.id ?? '' });
   const secret = input({ placeholder: 'Secret key', ariaLabel: 'Secret key', type: 'password', value: keys?.secret ?? '' });
@@ -205,7 +228,10 @@ function settingsView() {
       localStorage.removeItem('sf.keys');
       render();
     } }),
-    el('p', { className: 'muted', textContent: 'On iPhone: tap Share in Safari, then “Add to Home Screen”. Open the app from there before entering your keys.' }),
+    el('h2', { textContent: 'Earnings dates (optional)' }),
+    el('p', { textContent: 'Make a free account at finnhub.io and paste your key here. It stays on this phone and is sent only to Finnhub.' }),
+    earningsForm(),
+    el('p', { className: 'muted', textContent: 'To put the app on your home screen: Chrome menu, “Add to Home screen” (on iPhone, Safari’s Share button). Open it from there before entering your keys.' }),
   ];
 }
 
@@ -280,6 +306,16 @@ function analysisView(symbol, info) {
     el('p', { className: 'muted', textContent: 'Worked out from closing prices. It does not look at company earnings.' }));
 }
 
+function earningsView(symbol) {
+  if (!finnhub) return el('p', { className: 'muted' }, 'Add a Finnhub key in ', el('a', { href: '#settings', textContent: 'Settings' }), ' to see the next earnings date.');
+  const name = 'earnings.' + symbol;
+  const date = extra(name, () => fetchEarnings(symbol, finnhub));
+  return el('p', { textContent: date === undefined ? 'Next earnings: loading…'
+    : date === null ? 'Earnings date is not available. Check your Finnhub key.'
+    : date === '' ? 'No upcoming earnings date listed.'
+    : `Next earnings: ${day(date)}` });
+}
+
 function newsView(symbol) {
   const news = extra('news.' + symbol, () => fetchNews(symbol, keys));
   const loading = !(('news.' + symbol) in extras) || extras['news.' + symbol] === undefined;
@@ -307,6 +343,7 @@ function stockView(symbol) {
       el('button', { textContent: label, className: n === range ? 'on' : '', onclick: () => { range = n; render(); } }))),
     chart(info),
     el('p', { textContent: info.enough ? record(info) : 'Not enough history to judge this stock.' }),
+    earningsView(symbol),
     analysisView(symbol, info),
     newsView(symbol),
   ];
@@ -338,6 +375,6 @@ function route() {
 }
 
 window.addEventListener('hashchange', route);
-document.getElementById('refresh').onclick = () => load(true);
+document.getElementById('refresh').onclick = async () => { await loadShared(); load(true); };
 route();
-load();
+loadShared().then(() => load());
