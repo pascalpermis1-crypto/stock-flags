@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https://data.alpaca.markets; object-src 'none'; base-uri 'none'">
+  <meta name="apple-mobile-web-app-title" content="Stock Flags">
+  <meta name="theme-color" content="#0f1720">
+  <title>Stock Flags</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icon.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>Stock Flags</h1>
+    <button id="refresh">Refresh</button>
+  </header>
+  <p id="notice" role="status"></p>
+  <main id="view"></main>
+  <p class="fine">A flag is a reason to look. It is not advice or a prediction. This app never places orders.</p>
+  <nav>
+    <a href="#list">My list</a>
+    <a href="#holdings">Holdings</a>
+    <a href="#settings">Settings</a>
+  </nav>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

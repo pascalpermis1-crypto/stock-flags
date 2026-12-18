@@ -1,0 +1,277 @@
+import { sma, flagSeries, onsets, pastResults, couldBuyMore, cleanSymbol, parseShare, clearTrend } from './signals.js';
+import { fetchBars } from './data.js';
+
+const view = document.getElementById('view');
+const notice = document.getElementById('notice');
+
+const read = (name, fallback) => {
+  try { return JSON.parse(localStorage.getItem('sf.' + name)) ?? fallback; } catch { return fallback; }
+};
+const save = (name, value) => localStorage.setItem('sf.' + name, JSON.stringify(value));
+
+let keys = read('keys', null);
+let list = read('list', []);
+let holdings = read('holdings', {});
+let data = {};  // symbol -> { bars } or { error }
+let range = 252;
+let run = 0;
+
+const symbols = () => [...new Set([...list, ...Object.keys(holdings)])];
+const money = n => '$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const day = iso => new Date(iso + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+
+function el(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  Object.assign(node, props);
+  node.append(...children.filter(c => c != null && c !== false));
+  return node;
+}
+
+function summary(symbol) {
+  const d = data[symbol];
+  if (!d?.bars) return { error: d?.error };
+  const closes = d.bars.map(b => b.close);
+  const last = closes.at(-1);
+  const monthAgo = closes.at(-22);
+  return {
+    bars: d.bars, closes, price: last, date: d.bars.at(-1).date,
+    change: monthAgo ? (last / monthAgo - 1) * 100 : null,
+    enough: closes.length >= 60,
+    flagged: flagSeries(closes).at(-1),
+    trend: clearTrend(closes),
+  };
+}
+
+function buyMore() {
+  const prices = {}, flagged = {};
+  for (const s of Object.keys(holdings)) {
+    const info = summary(s);
+    prices[s] = info.price;
+    flagged[s] = info.flagged;
+  }
+  return couldBuyMore(holdings, prices, flagged);
+}
+
+async function load(force = false) {
+  if (!keys) return render();
+  const mine = ++run;
+  if (force) data = {};
+  for (const s of symbols()) {
+    if (data[s]?.bars) continue;
+    let result;
+    try { result = { bars: await fetchBars(s, keys) }; }
+    catch (e) { result = { error: e instanceof TypeError ? 'Could not reach Alpaca. Check your connection.' : e.message }; }
+    if (mine !== run) return; // a newer load took over
+    data[s] = result;
+    render();
+  }
+  render();
+}
+
+function row(symbol, extra, onRemove) {
+  const info = summary(symbol);
+  const right = info.bars
+    ? el('span', { className: 'right' },
+        el('b', { textContent: money(info.price) }),
+        el('small', {
+          className: info.change >= 0 ? 'up' : 'down',
+          textContent: info.change === null ? '' : `${info.change >= 0 ? '+' : ''}${info.change.toFixed(1)}% in a month`,
+        }))
+    : el('span', { className: 'right' }, el('small', { textContent: info.error ? 'Not loaded' : keys ? 'Loading…' : '' }));
+  const badges = [
+    info.trend
+      ? el('span', { className: 'flag look', textContent: 'Look into this' })
+      : info.flagged && el('span', { className: 'flag', textContent: 'Starting to rise' }),
+    info.bars && !info.enough && el('span', { className: 'muted', textContent: 'Not enough history' }),
+    info.bars && buyMore().includes(symbol) && el('span', { className: 'flag more', textContent: 'Could buy more' }),
+  ];
+  return el('li', {},
+    el('a', { href: '#stock/' + symbol },
+      el('span', {}, el('b', { textContent: symbol }), extra, ...badges), right),
+    info.error && el('p', { className: 'error', textContent: info.error }),
+    el('button', { className: 'remove', textContent: 'Remove', onclick: onRemove }));
+}
+
+function addForm(fields, label, submit) {
+  const form = el('form', {}, ...fields, el('button', { textContent: label }));
+  form.onsubmit = e => { e.preventDefault(); submit(); };
+  return form;
+}
+
+const input = props => el('input', { autocomplete: 'off', autocapitalize: 'off', spellcheck: false, ...props });
+
+function addSymbols(found) {
+  list = [...new Set([...list, ...found])];
+  save('list', list);
+}
+
+function suggestions() {
+  const found = symbols().filter(s => summary(s).trend);
+  if (!found.length) return null;
+  return el('section', { className: 'card suggest' },
+    el('h2', { textContent: 'Look into these' }),
+    ...found.map(s => el('p', {},
+      el('a', { href: '#stock/' + s, textContent: s }),
+      `: above its rising 50-day average and up ${summary(s).trend.toFixed(0)}% in three months.`)));
+}
+
+function listView() {
+  const box = input({ placeholder: 'Symbol (AAPL) or a shared link', ariaLabel: 'Symbol or shared link' });
+  const dates = symbols().map(s => summary(s).date).filter(Boolean).sort();
+  return [
+    !keys && el('p', { className: 'card' }, 'To get prices, add your free Alpaca keys in ', el('a', { href: '#settings', textContent: 'Settings' }), '.'),
+    addForm([box], 'Add', () => {
+      const text = box.value.trim();
+      const hash = text.includes('#add=') ? text.slice(text.indexOf('#add=')) : null;
+      const found = hash ? parseShare(hash) : [cleanSymbol(text)].filter(Boolean);
+      if (!found.length) { notice.textContent = 'That is not a stock symbol or a shared link.'; return; }
+      addSymbols(found);
+      notice.textContent = '';
+      render();
+      load();
+    }),
+    dates.length > 0 && el('p', { className: 'muted', textContent: `Closing prices as of ${day(dates[0])}` }),
+    suggestions(),
+    el('ul', {}, ...list.map(s => row(s, null, () => {
+      list = list.filter(x => x !== s);
+      save('list', list);
+      render();
+    }))),
+    !list.length && el('p', { className: 'muted', textContent: 'Your list is empty. Add a stock symbol above.' }),
+    list.length > 0 && el('button', { textContent: 'Share my list', onclick: share }),
+  ];
+}
+
+async function share() {
+  const url = `${location.origin}${location.pathname}#add=${list.join(',')}`;
+  try {
+    if (navigator.share) await navigator.share({ title: 'My stock list', url });
+    else { await navigator.clipboard.writeText(url); notice.textContent = 'Link copied.'; }
+  } catch (e) {
+    if (e.name !== 'AbortError') notice.textContent = 'Copy this link: ' + url;
+  }
+}
+
+function holdingsView() {
+  const sym = input({ placeholder: 'Symbol', ariaLabel: 'Symbol' });
+  const qty = input({ placeholder: 'Shares', ariaLabel: 'Shares', type: 'number', min: '0', step: 'any', inputMode: 'decimal' });
+  return [
+    el('p', { className: 'muted', textContent: '“Could buy more” marks a flagged stock that is under 20% of what you hold. Your share counts stay on this phone.' }),
+    addForm([sym, qty], 'Save', () => {
+      const s = cleanSymbol(sym.value), n = Number(qty.value);
+      if (!s || !(n > 0)) { notice.textContent = 'Enter a stock symbol and how many shares.'; return; }
+      holdings = { ...holdings, [s]: n };
+      save('holdings', holdings);
+      notice.textContent = '';
+      render();
+      load();
+    }),
+    el('ul', {}, ...Object.keys(holdings).map(s => row(s, el('small', { textContent: `${holdings[s]} shares` }), () => {
+      delete holdings[s];
+      save('holdings', holdings);
+      render();
+    }))),
+  ];
+}
+
+function settingsView() {
+  const id = input({ placeholder: 'API key ID', ariaLabel: 'API key ID', value: keys?.id ?? '' });
+  const secret = input({ placeholder: 'Secret key', ariaLabel: 'Secret key', type: 'password', value: keys?.secret ?? '' });
+  return [
+    el('h2', { textContent: 'Your Alpaca keys' }),
+    el('p', {}, 'Make a free account at alpaca.markets, switch to Paper (practice money), and create API keys. Use paper keys only. They are stored on this phone and sent only to Alpaca.'),
+    addForm([id, secret], 'Save keys', () => {
+      if (!id.value.trim() || !secret.value.trim()) { notice.textContent = 'Enter both keys.'; return; }
+      keys = { id: id.value.trim(), secret: secret.value.trim() };
+      save('keys', keys);
+      notice.textContent = 'Keys saved.';
+      location.hash = '#list';
+      load(true);
+    }),
+    keys && el('button', { textContent: 'Remove keys from this phone', onclick: () => {
+      keys = null; data = {}; run++;
+      localStorage.removeItem('sf.keys');
+      render();
+    } }),
+    el('p', { className: 'muted', textContent: 'On iPhone: tap Share in Safari, then “Add to Home Screen”. Open the app from there before entering your keys.' }),
+  ];
+}
+
+function chart(info) {
+  const from = Math.max(0, info.closes.length - range);
+  const closes = info.closes.slice(from);
+  const avg = sma(info.closes, 50).slice(from);
+  const all = [...closes, ...avg.filter(v => v !== null)];
+  const lo = Math.min(...all), hi = Math.max(...all);
+  const x = i => (i / Math.max(1, closes.length - 1)) * 340 + 5;
+  const y = v => 190 - ((v - lo) / (hi - lo || 1)) * 180;
+  const points = values => values.map((v, i) => v === null ? null : `${x(i).toFixed(1)},${y(v).toFixed(1)}`).filter(Boolean).join(' ');
+  const svg = (tag, attrs) => {
+    const n = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+    return n;
+  };
+  const root = svg('svg', { viewBox: '0 0 350 200', role: 'img', 'aria-label': `Price chart from ${money(lo)} to ${money(hi)}` });
+  root.append(
+    svg('polyline', { points: points(avg), class: 'avg' }),
+    svg('polyline', { points: points(closes), class: 'price' }),
+    ...onsets(info.closes).filter(i => i >= from).map(i => svg('circle', { cx: x(i - from), cy: y(info.closes[i]), r: 3.5 })));
+  return el('figure', {},
+    el('div', { className: 'scale' }, el('span', { textContent: 'High ' + money(hi) }), el('span', { textContent: 'Low ' + money(lo) })),
+    root,
+    el('div', { className: 'scale' }, el('span', { textContent: day(info.bars[from].date) }), el('span', { textContent: day(info.date) })),
+    el('figcaption', { textContent: 'Solid: price. Dashed: 50-day average. Dots: where a flag first appeared.' }));
+}
+
+function record(info) {
+  const r = pastResults(info.closes);
+  if (r.signals < 10) return `Too few past cases to judge (${r.signals} so far).`;
+  const pct = (a, b) => Math.round((a / b) * 100) + '%';
+  return `Past flags: ${r.signalUps} of ${r.signals} (${pct(r.signalUps, r.signals)}) were higher 42 trading days later. Any day for this stock: ${pct(r.dayUps, r.days)}.`;
+}
+
+function stockView(symbol) {
+  const info = summary(symbol);
+  const title = el('h2', { textContent: symbol });
+  if (!info.bars) return [title, el('p', { textContent: info.error || (keys ? 'Loading…' : 'Add your keys in Settings.') })];
+  return [
+    title,
+    el('p', {}, el('b', { textContent: money(info.price) }), ` at close on ${day(info.date)}`),
+    info.flagged && el('p', {}, el('span', { className: 'flag', textContent: 'Starting to rise' })),
+    info.trend && el('p', {}, el('span', { className: 'flag look', textContent: 'Look into this' }), ` Up ${info.trend.toFixed(0)}% in three months.`),
+    el('div', { className: 'ranges' }, ...[[63, '3 months'], [252, '1 year'], [1260, '5 years']].map(([n, label]) =>
+      el('button', { textContent: label, className: n === range ? 'on' : '', onclick: () => { range = n; render(); } }))),
+    chart(info),
+    el('p', { textContent: info.enough ? record(info) : 'Not enough history to judge this stock.' }),
+  ];
+}
+
+function render() {
+  const route = location.hash.slice(1);
+  // Keep what someone is typing when prices arrive.
+  if (view.dataset.route === route && view.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return;
+  view.dataset.route = route;
+  const stock = route.startsWith('stock/') ? cleanSymbol(route.slice(6)) : null;
+  const parts = stock ? stockView(stock)
+    : route === 'holdings' ? holdingsView()
+    : route === 'settings' ? settingsView()
+    : listView();
+  view.replaceChildren(...parts.filter(Boolean));
+}
+
+function route() {
+  if (location.hash.startsWith('#add=')) {
+    const found = parseShare(location.hash);
+    addSymbols(found);
+    notice.textContent = found.length ? `Added from a shared link: ${found.join(', ')}` : 'That link had no stock symbols.';
+    history.replaceState(null, '', '#list');
+    load();
+  } else notice.textContent = '';
+  document.activeElement?.blur();
+  render();
+}
+
+window.addEventListener('hashchange', route);
+document.getElementById('refresh').onclick = () => load(true);
+route();
+load();
